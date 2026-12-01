@@ -1,0 +1,71 @@
+# DOCKER PROD CONFIGURATION
+
+- name: BaseOS configuration
+  hosts: docker_prod
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - base_os
+
+- name: Configure Docker
+  hosts: docker_prod
+  become: true
+  any_errors_fatal: true
+  roles:
+    - docker
+
+- name: Deploy Docker projects
+  hosts: docker_prod
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    files_root: "{{ playbook_dir }}/files"
+  tasks:
+    - name: Ensure the project directory exists
+      ansible.builtin.file:
+        path: /opt/docker-project
+        state: directory
+        mode: "0755"
+
+    - name: Copy Docker project files
+      ansible.builtin.copy:
+        src: files/
+        dest: /opt/docker-project/
+        mode: "0644"
+
+    # Auto-wykrywanie aplikacji: każdy katalog w files/ z docker-compose.yml.
+    - name: Find application compose files
+      ansible.builtin.find:
+        paths: "{{ files_root }}"
+        patterns: docker-compose.yml
+        recurse: true
+      register: compose_files
+      delegate_to: localhost
+      become: false
+
+    - name: Check which applications have an .env
+      ansible.builtin.stat:
+        path: "{{ files_root }}/{{ item.path | dirname | basename }}/.env"
+      loop: "{{ compose_files.files }}"
+      register: env_stats
+      delegate_to: localhost
+      become: false
+
+    - name: Decrypt and deploy each application .env file
+      ansible.builtin.copy:
+        content: "{{ lookup('community.sops.sops', files_root ~ '/' ~ item.item.path | dirname | basename ~ '/.env') }}"
+        dest: "/opt/docker-project/{{ item.item.path | dirname | basename }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ env_stats.results }}"
+      when: item.stat.exists
+      no_log: true
+
+    - name: Deploy Docker compose projects
+      community.docker.docker_compose_v2:
+        project_src: "/opt/docker-project/{{ item.path | dirname | basename }}"
+        state: present
+      loop: "{{ compose_files.files }}"

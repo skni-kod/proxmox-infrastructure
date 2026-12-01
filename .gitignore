@@ -44,6 +44,18 @@ collections/
 *.ed25519
 
 # =========================
+# SOPS / AGE
+# =========================
+
+# Age private keys (team + machine identities) must NEVER be committed.
+# Only the public recipients in .sops.yaml and the encrypted files in secrets/ are tracked.
+.age-keys/
+*.agekey
+age*.key
+SOPS_AGE_KEY*
+!.sops.yaml
+
+# =========================
 # OPERATING SYSTEMS AND EDITORS
 # =========================
 .DS_Store
