@@ -143,21 +143,23 @@ jobs:
       - name: "[Ansible] Setup SOPS & age"
         if: ${{ matrix.ansible == true }}
         run: |
+          mkdir -p "$HOME/.local/bin"
           if ! command -v sops &> /dev/null; then
             SOPS_VERSION="3.13.3"
-            echo "Installing sops ${SOPS_VERSION}..."
-            sudo wget -q "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" -O /usr/local/bin/sops
-            sudo chmod +x /usr/local/bin/sops
+            echo "Installing sops ${SOPS_VERSION} (no sudo)..."
+            curl -sL "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" -o "$HOME/.local/bin/sops"
+            chmod +x "$HOME/.local/bin/sops"
           fi
           if ! command -v age &> /dev/null; then
             AGE_VERSION="1.4.0"
-            echo "Installing age ${AGE_VERSION}..."
+            echo "Installing age ${AGE_VERSION} (no sudo)..."
             curl -sL "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz" -o /tmp/age.tar.gz
             tar xzf /tmp/age.tar.gz -C /tmp age/age age/age-keygen
-            sudo install -m 0755 /tmp/age/age /usr/local/bin/age
-            sudo install -m 0755 /tmp/age/age-keygen /usr/local/bin/age-keygen
+            install -m 0755 /tmp/age/age /tmp/age/age-keygen "$HOME/.local/bin/"
             rm -rf /tmp/age /tmp/age.tar.gz
           fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
           sops --version
           age --version
 
