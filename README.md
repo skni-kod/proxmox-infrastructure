@@ -94,6 +94,10 @@ Aby środowisko CI/CD mogło poprawnie funkcjonować, w ustawieniach repozytoriu
 - **`PROXMOX_TOKEN_ID`** - Pierwsza część tokenu (np. `user@pve!token`) wymagana przez wtyczkę Ansible.
 - **`PROXMOX_TOKEN_SECRET`** - Druga część tokenu, czyli sam klucz (UUID) wymagany przez wtyczkę Ansible.
 
+### 4. Odszyfrowywanie sekretów (SOPS + age)
+
+- **`SOPS_AGE_KEY`** - Prywatny klucz age tożsamości `ci-runner`. Używany przez `sops` (poprzez `community.sops`) do odszyfrowania plików z katalogów `components/*/secrets/` w locie podczas playbooka. Klucz publiczny tej tożsamości jest dopisany do `.sops.yaml`.
+
 ## Opis części sprzętowej i konfiguracyjnej
 
 <details>
@@ -134,6 +138,115 @@ Kluczowe elementy architektury konfiguracyjnej:
   Główny punkt wejścia dla konfiguracji, który mapuje zaimportowane role do odpowiednich grup maszyn wykrytych w dynamic inventory
 
 </details>
+
+## 🔐 Zarządzanie sekretami (SOPS + age)
+
+Sekrety aplikacji (pliki `.env`) są szyfrowane narzędziem [SOPS](https://github.com/getsops/sops) przy użyciu [age](https://github.com/FiloSottile/age). Każdy członek zespołu oraz każda maszyna mają **własną tożsamość age** (klucz publiczny + prywatny). Plik jest szyfrowany **na wszystkie klucze odbiorców naraz**, dzięki czemu:
+
+- **Onboarding** – nowa osoba generuje klucz (`age-keygen`), wysyła Ci **wyłącznie klucz publiczny**, dopisujesz go do `.sops.yaml` i wykonujesz `sops updatekeys components/*/secrets/*.env`.
+- **Offboarding** – usuwasz klucz z `.sops.yaml` i wykonujesz `sops updatekeys`. Osoba traci dostęp do nowych wersji plików. **Uwaga:** widziała już stare wartości, więc sekrety, do których miała dostęp, trzeba **zrotować**.
+- **Maszyny** – `docker-stag` i `docker-prod` mają własne klucze age (można je wyprowadzić z klucza SSH hosta przez `ssh-to-age`). Zespół nie musi nic wgrywać ręcznie.
+- **Wygoda** – `sops components/docker-prod/secrets/tailscale-authkey.env` otwiera plik w edytorze i szyfruje po zapisie. W `git diff` widać zmianę kluczy odbiorców, a same wartości pozostają zaszyfrowane.
+
+### Struktura i rozdział środowisk
+
+Każda aplikacja to katalog w `ansible/files/`, a jej zaszyfrowany `.env` leży **obok** `docker-compose.yml` w tym samym katalogu. Sekrety są rozdzielone per maszyna, z **różnymi listami odbiorców**:
+
+```text
+components/
+├── docker-stag/
+│   ├── ansible/files/
+│   │   ├── tailscale/
+│   │   │   ├── docker-compose.yml
+│   │   │   └── .env                # zaszyfrowany (staging)
+│   │   └── portainer/docker-compose.yml
+│   └── terraform/
+└── docker-prod/
+    ├── ansible/files/
+    │   └── portainer/docker-compose.yml
+    └── terraform/
+```
+
+- `components/docker-stag/ansible/files/` odszyfruje tylko tożsamość `docker-stag` (i zespół), **nie** `docker-prod`.
+- `components/docker-prod/ansible/files/` odszyfruje tylko tożsamość `docker-prod` (i zespół), **nie** `docker-stag`.
+
+Playbook **sam wykrywa** aplikacje (katalogi z `docker-compose.yml`) i w razie obecności `.env` odszyfrowuje go do `/opt/docker-project/<app>/.env` (0600). Nowa aplikacja = nowy katalog + opcjonalny `.env`.
+
+Zasady szyfrowania definiuje `.sops.yaml` w katalogu głównym repozytorium (`creation_rules` z `path_regex`).
+
+### Sekrety — ściąga
+
+**Instalacja (raz, bez sudo):**
+```bash
+mkdir -p ~/.local/bin ~/.config/sops/age
+curl -sL https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 -o ~/.local/bin/sops && chmod +x ~/.local/bin/sops
+curl -sL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o /tmp/a.tgz && tar xzf /tmp/a.tgz -C /tmp age/age age/age-keygen && install -m755 /tmp/age/age /tmp/age/age-keygen ~/.local/bin/
+age-keygen -o ~/.config/sops/age/keys.txt    # publiczny age1... wyślij opiekunowi
+```
+
+**Edycja `.env`:**
+```bash
+sops components/docker-prod/ansible/files/<app>/.env    # edytuj, zapisz (szyfruje sam)
+git add -A && git commit -m "chore: secrets" && git push
+```
+
+**Nowa aplikacja (2 kroki — playbook wykryje ją sam):**
+```bash
+mkdir -p components/docker-prod/ansible/files/<app>     # + docker-compose.yml (${ZMIENNA})
+sops components/docker-prod/ansible/files/<app>/.env    # opcjonalny sekret
+git add -A && git commit -m "feat: add <app>" && git push
+```
+
+**Nowy członek (robi opiekun):**
+```bash
+# 1. GitHub → Settings → Collaborators → dodaj (Write)
+# 2. nowa osoba: age-keygen → przysyła age1...
+# 3. wklej age1... do .sops.yaml (reguła dev i prod)
+sops updatekeys -y components/*/ansible/files/*/.env
+git add -A && git commit -m "chore: add member key" && git push
+```
+
+**Offboarding / reset dostępu:**
+```bash
+# usuń age1... z .sops.yaml
+sops updatekeys -y components/*/ansible/files/*/.env
+# UWAGA: zrotuj sekrety, które ta osoba widziała
+```
+
+**Odzyskiwanie (utrata komputera / `.age-keys`):**
+```bash
+# .age-keys NIE ma w repo — regenerujesz klucze. Potrzebny 1 działający klucz odbiorcy (ci-runner z GitHub Secret).
+export SOPS_AGE_KEY='<zawartość GitHub Secret SOPS_AGE_KEY>'
+age-keygen -o ~/.config/sops/age/keys.txt        # nowy klucz osobisty
+# podmień stare klucze w .sops.yaml na nowe (age1...)
+sops updatekeys -y components/*/ansible/files/*/.env
+git add -A && git commit -m "chore: rotate age keys" && git push
+```
+
+> Sekrety prod szyfruj tylko na odbiorców `docker-prod`, dev tylko na `docker-stag`.
+
+### Ansible
+
+Playbook komponentu (`components/docker-*/ansible/playbook.yml`) **sam wykrywa** aplikacje (katalogi z `docker-compose.yml`), odszyfrowuje każdy obecny `.env` **w locie** na kontrolerze (runner CI) przez `community.sops` i wgrywa go na maszynę z `mode: 0600`:
+
+```yaml
+- name: Decrypt and deploy each application .env file
+  ansible.builtin.copy:
+    content: "{{ lookup('community.sops.sops', files_root ~ '/' ~ item.item.path | dirname | basename ~ '/.env') }}"
+    dest: "/opt/docker-project/{{ item.item.path | dirname | basename }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ env_stats.results }}"
+  when: item.stat.exists
+  no_log: true
+```
+
+Odszyfrowywanie wymaga zmiennej środowiskowej `SOPS_AGE_KEY` (w CI wstrzykiwanej z GitHub Secrets) lub pliku `~/.config/sops/age/keys.txt`.
+
+### Prywatne klucze
+
+Prywatne klucze age **nigdy** nie trafiają do repozytorium (są ignorowane przez `.gitignore`). Trzymaj je w menedżerze haseł / poza gitem. Klucz prywatny tożsamości `ci-runner` należy wstawić do GitHub Secrets jako `SOPS_AGE_KEY`.
 
 ## 🛡️ Bezpieczeństwo i Dobre Praktyki
 

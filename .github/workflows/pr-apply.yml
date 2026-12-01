@@ -99,6 +99,7 @@ jobs:
       PROXMOX_TOKEN_SECRET: ${{ secrets.PROXMOX_TOKEN_SECRET }}
       AWS_ACCESS_KEY_ID: ${{ secrets.MINIO_ACCESS_KEY }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+      SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
     steps:
       - name: Checkout PR Branch
         uses: actions/checkout@v4
@@ -160,6 +161,27 @@ jobs:
           cd ${{ github.workspace }}
           chmod +x install_roles.sh
           ./install_roles.sh ${{ matrix.name }}
+
+      - name: "[Ansible] Setup SOPS & age"
+        if: ${{ matrix.ansible == true }}
+        run: |
+          if ! command -v sops &> /dev/null; then
+            SOPS_VERSION="3.13.3"
+            echo "Installing sops ${SOPS_VERSION}..."
+            sudo wget -q "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" -O /usr/local/bin/sops
+            sudo chmod +x /usr/local/bin/sops
+          fi
+          if ! command -v age &> /dev/null; then
+            AGE_VERSION="1.4.0"
+            echo "Installing age ${AGE_VERSION}..."
+            curl -sL "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz" -o /tmp/age.tar.gz
+            tar xzf /tmp/age.tar.gz -C /tmp age/age age/age-keygen
+            sudo install -m 0755 /tmp/age/age /usr/local/bin/age
+            sudo install -m 0755 /tmp/age/age-keygen /usr/local/bin/age-keygen
+            rm -rf /tmp/age /tmp/age.tar.gz
+          fi
+          sops --version
+          age --version
 
       - name: "[Ansible] Run Ansible Playbook"
         if: ${{ matrix.ansible == true }}
