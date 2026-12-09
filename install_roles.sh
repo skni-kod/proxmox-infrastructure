@@ -22,7 +22,7 @@ mkdir -p "$DEST_DIR"
 
 echo "Downloading rules base on config file: $CONFIG_FILE..."
 
-yq e '.roles[] | .name + " " + .version' "$CONFIG_FILE" | while read -r ROLE_NAME ROLE_VERSION; do
+yq -r '.roles[] | "\(.name) \(.version)"' "$CONFIG_FILE" | while read -r ROLE_NAME ROLE_VERSION; do
 
   if [ -z "$ROLE_NAME" ] || [ "$ROLE_NAME" == "null" ]; then
     continue
