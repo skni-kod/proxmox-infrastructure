@@ -1,0 +1,16 @@
+# VAULT SERVER CONFIGURATION
+---
+- name: BaseOS configuration
+  hosts: vault_server
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - base_os
+
+- name: Configure HashiCorp Vault
+  hosts: vault_server
+  become: true
+  any_errors_fatal: true
+  roles:
+    - vault
