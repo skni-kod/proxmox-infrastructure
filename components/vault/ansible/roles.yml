@@ -1,0 +1,6 @@
+# REQUIRED ROLES (update version after Phase 1 PR is merged and tagged in skni-kod/ansible-roles):
+roles:
+  - name: base_os
+    version: v1.4.0
+  - name: vault
+    version: v1.4.0
